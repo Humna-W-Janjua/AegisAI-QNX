@@ -76,13 +76,29 @@ int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb) {
     int status = iofunc_read_verify(ctp, msg, ocb, NULL);
     if (status != EOK) return status;
 
-    char buf[256];
-    int len = snprintf(buf, sizeof(buf),
-                       "{\"frames\":%llu,\"status\":\"%s\",\"score\":%.3f,\"latency_ns\":%llu}\n",
-                       (unsigned long long)g_frames_processed,
-                       g_last_verdict.threat_code ? g_last_verdict.label : "NOMINAL",
-                       g_last_verdict.anomaly_score,
-                       (unsigned long long)g_last_verdict.latency_ns);
+    const AegisTelemetryStats& st = g_engine.stats();
+    uint64_t min_ns = (st.total_frames > 0) ? st.min_latency_ns : 0;
+    uint64_t avg_ns = (st.total_frames > 0) ? (st.sum_latency_ns / st.total_frames) : 0;
+    const char* current_status = g_last_verdict.label[0] ? g_last_verdict.label : "NOMINAL";
+
+    char buf[512];
+    int len = snprintf(
+        buf, sizeof(buf),
+        "{\"frames\":%llu,\"status\":\"%s\",\"score\":%.3f,\"latency_ns\":%llu,"
+        "\"min_ns\":%llu,\"avg_ns\":%llu,\"max_ns\":%llu,"
+        "\"nominal\":%llu,\"spoof\":%llu,\"flood\":%llu,\"replay\":%llu}\n",
+        (unsigned long long)g_frames_processed,
+        current_status,
+        g_last_verdict.anomaly_score,
+        (unsigned long long)g_last_verdict.latency_ns,
+        (unsigned long long)min_ns,
+        (unsigned long long)avg_ns,
+        (unsigned long long)st.max_latency_ns,
+        (unsigned long long)st.nominal_count,
+        (unsigned long long)st.spoof_count,
+        (unsigned long long)st.flood_count,
+        (unsigned long long)st.replay_count
+    );
 
     if (ocb->offset >= len) {
         _IO_SET_READ_NBYTES(ctp, 0);

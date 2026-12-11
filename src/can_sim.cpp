@@ -13,7 +13,8 @@ static uint64_t now_ns() {
 }
 
 int main(int argc, char** argv) {
-    int mode = 0; // 0 = normal driving, 1 = ECU spoof attack, 2 = CAN flood attack
+    // 0 = normal, 1 = ECU spoof, 2 = CAN flood, 3 = replay injection, 99 = online calibration
+    int mode = 0;
     if (argc > 1) mode = atoi(argv[1]);
 
     int fd = open("/dev/aegis", O_RDWR);
@@ -22,7 +23,13 @@ int main(int argc, char** argv) {
         return EXIT_FAILURE;
     }
 
-    printf("[CAN-Sim] Streaming 20 frames in mode=%d to /dev/aegis...\n", mode);
+    const char* mode_name = "NOMINAL";
+    if (mode == 1) mode_name = "ECU_SPOOF_ATTACK";
+    else if (mode == 2) mode_name = "CAN_BUS_FLOOD";
+    else if (mode == 3) mode_name = "REPLAY_INJECTION";
+    else if (mode == 99) mode_name = "ONLINE_CALIBRATION";
+
+    printf("[CAN-Sim] Streaming 20 frames in mode=%d (%s) to /dev/aegis...\n", mode, mode_name);
     for (int i = 0; i < 20; ++i) {
         CanTelemetryFrame f{};
         f.can_id = 0x120 + (i % 4);
@@ -40,11 +47,19 @@ int main(int argc, char** argv) {
             f.rpm = 2800.0f;
             f.steering_deg = 2.0f;
             f.bus_freq_hz = 960.0f;
+        } else if (mode == 3) {
+            // Replay injection: captured legitimate packet replayed verbatim with zero kinematic delta
+            f.can_id = 0x120;
+            f.speed_kmh = 88.0f;
+            f.rpm = 3120.0f;
+            f.steering_deg = 1.8f;
+            f.bus_freq_hz = 240.0f;
         } else {
-            // Normal highway cruise
-            f.speed_kmh = 85.0f + (i % 5);
-            f.rpm = 2900.0f + (i * 15);
-            f.steering_deg = 1.5f;
+            // Normal highway cruise / online calibration baseline (natural micro-oscillation)
+            float jitter = (i % 2 == 0) ? 1.0f : -1.0f;
+            f.speed_kmh = 87.0f + jitter;
+            f.rpm = 3100.0f + (jitter * 5.0f);
+            f.steering_deg = 1.8f;
             f.bus_freq_hz = 240.0f;
         }
 
@@ -58,12 +73,12 @@ int main(int argc, char** argv) {
 
     close(fd);
 
-    // Read latest JSON verdict back from /dev/aegis via POSIX read()
+    // Read full JSON telemetry stats back from /dev/aegis via POSIX read()
     fd = open("/dev/aegis", O_RDONLY);
     if (fd >= 0) {
-        char status[256]{};
+        char status[512]{};
         ssize_t r = read(fd, status, sizeof(status) - 1);
-        if (r > 0) printf("[CAN-Sim] Latest /dev/aegis readout: %s", status);
+        if (r > 0) printf("[CAN-Sim] /dev/aegis telemetry: %s", status);
         close(fd);
     }
     return EXIT_SUCCESS;
