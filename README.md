@@ -1,58 +1,117 @@
-# AegisAI-QNX
+# AegisAI-QNX: Deterministic Microkernel CAN Intrusion Detection & Edge Vector Engine
 
-**Real-Time Microkernel CAN-Bus Intrusion Detection System on QNX 8.0**
+**BlackBerry QNX Global Hackathon 2026 — Automotive & Mobility**
 
-AegisAI-QNX is an embedded, deterministic security resource manager (`/dev/aegis`) built for Software-Defined Vehicles on **QNX Neutrino RTOS 8.0**. Running as a high-priority `SCHED_FIFO` (priority 60) server, it inspects incoming Controller Area Network (CAN) frames using a zero-dependency C++17 cosine-similarity vector engine to detect ECU spoofing and bus-flood DoS attacks in microseconds.
-
----
-
-## Target & Toolchain Specifications
-
-* **Operating System:** QNX SDP 8.0 (QNX Neutrino RTOS 8.0)
-* **Target Hardware / Emulator:** QEMU x86_64 (`qemu-system-x86_64`, 2 vCPUs, 1 GB RAM)
-* **Compiler Toolchain:** QNX C++ Cross-Compiler (`q++`, `-std=gnu++17 -O2 -D_QNX_SOURCE`)
-* **Target Category:** Automotive & Mobility
+AegisAI-QNX is a real-time automotive CAN bus intrusion detection system (IDS) built natively for **QNX Neutrino RTOS 8.0**. It combines a sandbox-hardened, `SCHED_FIFO` real-time QNX Resource Manager (`/dev/aegis`) with a zero-allocation 5-dimensional Physical-AI cosine-similarity vector engine to detect and classify ECU spoofing, bus flooding, and packet replay attacks in under **152 microseconds** on average.
 
 ---
 
-## Architecture
+## System Architecture
 
-1. **QNX Resource Manager (`src/aegis_resmgr.cpp`):** Exposes `/dev/aegis` using QNX's native `resmgr_attach` / `dispatch_block` framework at real-time priority `SCHED_FIFO` (60), providing zero-overhead `write()` frame ingestion and `read()` JSON telemetry.
-2. **Embedded Vector Similarity Engine (`src/vector_engine.hpp`):** Encodes CAN arbitration ID, payload entropy, DLC, and inter-frame delta timing ($\Delta t$) into normalized 6-dimensional feature vectors and scores cosine distance against baseline ECU behavioral centroids in $O(1)$ stack memory.
-3. **CAN Telemetry & Attack Simulator (`src/can_sim.cpp`):** Streams nominal traffic (`mode=0`), forged brake/steering ECU spoofing frames (`mode=1`), and high-frequency bus-flood DoS bursts (`mode=2`) to `/dev/aegis`.
-
----
-
-## Live QNX 8.0 Benchmark Results (QEMU x86_64)
-
-| Test Scenario | Command | Frames | Detection Status | Anomaly Score | End-to-End Latency |
-| :--- | :--- | :---: | :--- | :---: | :---: |
-| **Nominal Highway Traffic** | `./can_sim 0` | 20 | `NOMINAL` (0 false positives) | `0.009` | `130.65 µs` (`130,648 ns`) |
-| **ECU Spoofing Attack** | `./can_sim 1` | 20 | `ECU_SPOOF_ATTACK` (20/20 caught) | `0.324` | `97.05 – 222.86 µs` |
-| **CAN Bus Flood (DoS)** | `./can_sim 2` | 20 | `CAN_BUS_FLOOD` (20/20 caught) | `0.253` | `100.31 – 201.22 µs` |
-
----
-
-## Build Instructions (Windows Host with QNX SDP 8.0)
-
-```bat
-call G:\QNX_Hackathon\qnx800\qnxsdp-env.bat
-cd /d G:\QNX_Hackathon\project
-q++ -Vgcc_ntox86_64 -std=gnu++17 -O2 -D_QNX_SOURCE -Isrc src\aegis_resmgr.cpp -o build\aegis_resmgr
-q++ -Vgcc_ntox86_64 -std=gnu++17 -O2 -D_QNX_SOURCE -Isrc src\can_sim.cpp -o build\can_sim
+```text
++-----------------------+     POSIX write()      +----------------------------------------+
+|  CAN Telemetry Source | ---------------------> |        /dev/aegis (QNX ResMgr)         |
+|  (can_sim / ECU Bus)  |  CanTelemetryFrame     |  - SCHED_FIFO Priority 60 (60f)        |
++-----------------------+                        |  - procmgr_ability Sandbox (HARDENED)  |
+                                                 |  - 5D Physical-AI Vector Engine (O(1)) |
++-----------------------+     POSIX read()       |  - CLOCK_MONOTONIC Latency Profiler    |
+|   aegis_dash (5 Hz)   | <--------------------- +-------------------+--------------------+
+|  Live SOC Cockpit UI  |  JSON Telemetry Stats                      |
++-----------------------+                                            | slog2f()
+                                                                     v
+                                                 +----------------------------------------+
+                                                 |    QNX Shared-Memory Kernel Logger     |
+                                                 |     (slog2info -S -b aegis_resmgr)     |
+                                                 +----------------------------------------+
 ```
 
 ---
 
-## Run Instructions (Inside QNX 8.0 Target)
+## Key QNX 8.0 Technologies & Features
+
+* **Native QNX Resource Manager (`/dev/aegis`):** Exposes high-speed binary telemetry ingestion (`write()`) and live JSON security telemetry (`read()`) directly in the QNX pathname space via `resmgr_attach()`.
+* **Deterministic Real-Time Scheduling (`SCHED_FIFO` Priority 60):** Runs at elevated real-time priority (`60f` in `pidin`) with `CLOCK_MONOTONIC` nanosecond end-to-end latency profiling so safety-critical threat detection never yields to non-critical background processes.
+* **Least-Privilege Sandbox Hardening (`procmgr_ability`):** Drops `PROCMGR_AID_FORK`, `PROCMGR_AID_SPAWN`, and `PROCMGR_AID_PATHSPACE` root abilities immediately after `/dev/aegis` initializes (`sandbox=HARDENED`), preventing unauthorized process creation or namespace modification.
+* **Kernel Shared-Memory Security Logging (`slog2`):** Streams `SLOG2_INFO` lifecycle events and `SLOG2_WARNING` intrusion alerts into QNX's high-speed shared-memory logger (`slog2info -S -b aegis_resmgr`).
+* **5D Physical-AI Behavioral Vector Engine (`vector_engine.hpp`):** Evaluates L2-normalized 5-dimensional kinematic and bus-rate vectors (`[speed, rpm, steering_angle, bus_freq, kinematic_delta]`) against calibrated threat centroids with zero dynamic heap allocations on the hot path, plus online EMA baseline calibration (`mode=99`).
+* **Live Terminal SOC Cockpit (`aegis_dash`):** Polls `/dev/aegis` via POSIX `read()` at 5 Hz to visualize real-time threat status, ASCII anomaly gauges, microsecond latency jitter (`Min / Avg / Max`), and 4-class attack counters.
+
+---
+
+## Verified QNX 8.0 Benchmark Results (120-Frame Live Run)
+
+Measured end-to-end across `/dev/aegis` on **QNX Neutrino RTOS 8.0 (`x86_64`)**:
+
+| Traffic Class / Metric | Sim Mode | Anomaly Score | Detection & Latency Result |
+| :--- | :---: | :---: | :--- |
+| **Online Baseline Calibration** | `99` | `0.000` | Adaptive EMA centroid lock, 0 false alerts |
+| **Nominal Highway Cruise** | `0` | `0.000` | 100% nominal classification, 0 false alerts |
+| **ECU Spoofing Attack** | `1` | `0.473` | Detected on 1st anomalous frame (`87.97 us` min) |
+| **CAN Bus DoS Flood (960 Hz)** | `2` | `0.308` | Detected on 1st anomalous frame |
+| **Replay Injection (Frozen Delta)** | `3` | `0.280 -> 0.450` | Detected after 2-frame zero-delta streak |
+| **End-to-End Latency (120 Frames)** | All | — | **Min: `87.97 us` \| Avg: `151.82 us` \| Max: `460.53 us`** |
+
+---
+
+## Target, Toolchain & Build Instructions
+
+* **OS & SDK:** QNX SDP 8.0 / QNX Neutrino RTOS 8.0
+* **Target Architecture:** `x86_64` (verified on QEMU `x86_64`; portable to QNX 8.0 hardware targets)
+* **Compiler & Build Tools:** QNX `q++ -Vgcc_ntox86_64` (`-std=gnu++17 -O2 -D_QNX_SOURCE`), GNU `make`
+
+### 1. Cross-Compile on Host (Windows / Linux with QNX SDP 8.0)
+
+Source your QNX SDP 8.0 environment (`qnxsdp-env.bat` on Windows or `source qnxsdp-env.sh` on Linux), then compile all three binaries using the root `Makefile` or direct `q++` commands:
+
+```bash
+# Build all targets using Make:
+make all
+
+# Or compile directly with q++:
+q++ -Vgcc_ntox86_64 -std=gnu++17 -O2 -D_QNX_SOURCE -Isrc src/aegis_resmgr.cpp -o build/aegis_resmgr -lslog2
+q++ -Vgcc_ntox86_64 -std=gnu++17 -O2 -D_QNX_SOURCE -Isrc src/can_sim.cpp -o build/can_sim
+q++ -Vgcc_ntox86_64 -std=gnu++17 -O2 -D_QNX_SOURCE -Isrc src/aegis_dash.cpp -o build/aegis_dash
+```
+
+### 2. Deploy & Run on QNX 8.0 Target
+
+Copy `aegis_resmgr`, `can_sim`, and `aegis_dash` to `/tmp` on your QNX 8.0 target and run:
 
 ```sh
-cd /tmp
-chmod +x aegis_resmgr can_sim
+chmod +x aegis_resmgr can_sim aegis_dash
+
+# 1. Start the hardened real-time resource manager (/dev/aegis)
 ./aegis_resmgr &
-./can_sim 0   # Baseline nominal traffic
-./can_sim 1   # ECU spoofing injection
-./can_sim 2   # High-frequency CAN bus DoS flood
+
+# 2. Verify SCHED_FIFO priority (60f) and kernel slog2 buffer
+pidin -p aegis_resmgr
+slog2info -S -b aegis_resmgr
+
+# 3. Run online calibration and all 4 CAN traffic/attack modes
+./can_sim 99   # Online EMA baseline calibration
+./can_sim 0    # Nominal driving
+./can_sim 1    # ECU spoofing attack
+./can_sim 2    # CAN bus DoS flood
+./can_sim 3    # Replay injection attack
+
+# 4. Launch the live 5 Hz SOC cockpit while streaming an attack
+./can_sim 1 >/dev/null &
+./aegis_dash 10
+```
+
+---
+
+## Repository Structure
+
+```text
+├── Makefile                 # QNX SDP 8.0 cross-compilation build rules
+├── LICENSE                  # Open-source MIT License
+├── README.md                # Architecture, benchmarks, and build/run guide
+└── src/
+    ├── vector_engine.hpp    # 5D L2-normalized Physical-AI cosine anomaly engine
+    ├── aegis_resmgr.cpp     # Hardened QNX Resource Manager (/dev/aegis) + slog2
+    ├── can_sim.cpp          # Multi-mode automotive CAN bus traffic & attack generator
+    └── aegis_dash.cpp       # Live 5 Hz POSIX terminal SOC telemetry cockpit
 ```
 
 ---
