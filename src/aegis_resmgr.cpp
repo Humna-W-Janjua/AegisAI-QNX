@@ -1,17 +1,17 @@
 #include <errno.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
 #include <pthread.h>
 #include <sched.h>
-#include <time.h>
+#include <signal.h>
+#include <unistd.h>
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
 #include <sys/procmgr.h>
 #include <sys/slog2.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include "vector_engine.hpp"
 
 static resmgr_connect_funcs_t connect_funcs;
@@ -23,6 +23,7 @@ static uint64_t               g_frames_processed = 0;
 static volatile sig_atomic_t  g_running = 1;
 static slog2_buffer_t         g_slog_buf = nullptr;
 static bool                   g_slog_ready = false;
+static pthread_mutex_t        g_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void handle_signal(int) {
     g_running = 0;
@@ -32,6 +33,12 @@ static uint64_t now_ns() {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+static const char* safety_name(uint32_t state) {
+    if (state == SAFETY_QUARANTINE) return "QUARANTINE";
+    if (state == SAFETY_LIMP_HOME)  return "LIMP_HOME";
+    return "NORMAL";
 }
 
 int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb) {
@@ -46,26 +53,46 @@ int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb) {
         return errno;
     }
 
+    pthread_mutex_lock(&g_lock);
     uint64_t t_end = now_ns();
-    g_last_verdict = g_engine.evaluate(frame, frame.timestamp_ns, t_end);
+    AegisVerdict v = g_engine.evaluate(frame, frame.timestamp_ns, t_end);
+    g_last_verdict = v;
     g_frames_processed++;
+    uint64_t frame_num = g_frames_processed;
+    pthread_mutex_unlock(&g_lock);
 
-    if (g_last_verdict.threat_code != 0) {
+    if (v.newly_quarantined) {
+        if (g_slog_ready) {
+            slog2f(g_slog_buf, 0, SLOG2_ERROR,
+                   "[FAIL-SAFE][frame=%llu] QUARANTINE engaged on CAN_ID=0x%X (%s) | actuation=%llu ns",
+                   (unsigned long long)frame_num,
+                   frame.can_id,
+                   v.label,
+                   (unsigned long long)v.latency_ns);
+        }
+        std::printf("[FAIL-SAFE][frame=%llu] QUARANTINE engaged on CAN_ID=0x%X (%s) | actuation=%llu ns (%.2f us)\n",
+                    (unsigned long long)frame_num,
+                    frame.can_id,
+                    v.label,
+                    (unsigned long long)v.latency_ns,
+                    v.latency_ns / 1000.0);
+        std::fflush(stdout);
+    } else if (v.threat_code != 0 && v.threat_code != 4) {
         if (g_slog_ready) {
             slog2f(g_slog_buf, 0, SLOG2_WARNING,
                    "[ALERT][frame=%llu] %s | score=%.3f | e2e_latency=%llu ns",
-                   (unsigned long long)g_frames_processed,
-                   g_last_verdict.label,
-                   g_last_verdict.anomaly_score,
-                   (unsigned long long)g_last_verdict.latency_ns);
+                   (unsigned long long)frame_num,
+                   v.label,
+                   v.anomaly_score,
+                   (unsigned long long)v.latency_ns);
         }
-        printf("[ALERT][frame=%llu] %s | score=%.3f | e2e_latency=%llu ns (%.2f us)\n",
-               (unsigned long long)g_frames_processed,
-               g_last_verdict.label,
-               g_last_verdict.anomaly_score,
-               (unsigned long long)g_last_verdict.latency_ns,
-               g_last_verdict.latency_ns / 1000.0);
-        fflush(stdout);
+        std::printf("[ALERT][frame=%llu] %s | score=%.3f | e2e_latency=%llu ns (%.2f us)\n",
+                    (unsigned long long)frame_num,
+                    v.label,
+                    v.anomaly_score,
+                    (unsigned long long)v.latency_ns,
+                    v.latency_ns / 1000.0);
+        std::fflush(stdout);
     }
 
     _IO_SET_WRITE_NBYTES(ctp, sizeof(CanTelemetryFrame));
@@ -76,28 +103,38 @@ int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb) {
     int status = iofunc_read_verify(ctp, msg, ocb, NULL);
     if (status != EOK) return status;
 
-    const AegisTelemetryStats& st = g_engine.stats();
+    pthread_mutex_lock(&g_lock);
+    AegisTelemetryStats st = g_engine.stats();
+    AegisVerdict last = g_last_verdict;
+    uint64_t frames = g_frames_processed;
+    pthread_mutex_unlock(&g_lock);
+
     uint64_t min_ns = (st.total_frames > 0) ? st.min_latency_ns : 0;
     uint64_t avg_ns = (st.total_frames > 0) ? (st.sum_latency_ns / st.total_frames) : 0;
-    const char* current_status = g_last_verdict.label[0] ? g_last_verdict.label : "NOMINAL";
+    const char* current_status = last.label[0] ? last.label : "NOMINAL";
 
-    char buf[512];
-    int len = snprintf(
+    char buf[640];
+    int len = std::snprintf(
         buf, sizeof(buf),
-        "{\"frames\":%llu,\"status\":\"%s\",\"score\":%.3f,\"latency_ns\":%llu,"
+        "{\"frames\":%llu,\"status\":\"%s\",\"safety\":\"%s\",\"q_id\":%u,"
+        "\"score\":%.3f,\"latency_ns\":%llu,\"act_ns\":%llu,"
         "\"min_ns\":%llu,\"avg_ns\":%llu,\"max_ns\":%llu,"
-        "\"nominal\":%llu,\"spoof\":%llu,\"flood\":%llu,\"replay\":%llu}\n",
-        (unsigned long long)g_frames_processed,
+        "\"nominal\":%llu,\"spoof\":%llu,\"flood\":%llu,\"replay\":%llu,\"dropped\":%llu}\n",
+        (unsigned long long)frames,
         current_status,
-        g_last_verdict.anomaly_score,
-        (unsigned long long)g_last_verdict.latency_ns,
+        safety_name(st.safety_state),
+        st.quarantined_can_id,
+        last.anomaly_score,
+        (unsigned long long)last.latency_ns,
+        (unsigned long long)st.actuation_latency_ns,
         (unsigned long long)min_ns,
         (unsigned long long)avg_ns,
         (unsigned long long)st.max_latency_ns,
         (unsigned long long)st.nominal_count,
         (unsigned long long)st.spoof_count,
         (unsigned long long)st.flood_count,
-        (unsigned long long)st.replay_count
+        (unsigned long long)st.replay_count,
+        (unsigned long long)st.dropped_frames
     );
 
     if (ocb->offset >= len) {
@@ -121,7 +158,6 @@ int main() {
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
 
-    // Register QNX high-speed shared-memory slog2 kernel logger
     slog2_buffer_set_config_t slog_cfg{};
     slog2_buffer_t slog_handles[1]{};
     slog_cfg.buffer_set_name = "aegis_resmgr";
@@ -134,16 +170,15 @@ int main() {
         g_slog_ready = true;
     }
 
-    // Elevate thread to real-time SCHED_FIFO priority 60
     struct sched_param sp{};
     sp.sched_priority = 60;
     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0) {
-        perror("Warning: pthread_setschedparam");
+        std::perror("Warning: pthread_setschedparam");
     }
 
     dispatch_t *dpp = dispatch_create();
     if (!dpp) {
-        perror("dispatch_create");
+        std::perror("dispatch_create");
         return EXIT_FAILURE;
     }
 
@@ -160,11 +195,10 @@ int main() {
     int id = resmgr_attach(dpp, &resmgr_attr, "/dev/aegis", _FTYPE_ANY, 0,
                            &connect_funcs, &io_funcs, &attr);
     if (id == -1) {
-        perror("resmgr_attach(/dev/aegis)");
+        std::perror("resmgr_attach(/dev/aegis)");
         return EXIT_FAILURE;
     }
 
-    // Drop unneeded root abilities (fork, spawn, pathspace) after /dev/aegis attaches
     int priv_rc = procmgr_ability(
         0,
         PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_FORK,
@@ -175,20 +209,20 @@ int main() {
 
     if (g_slog_ready) {
         slog2f(g_slog_buf, 0, SLOG2_INFO,
-               "AegisAI-QNX active at /dev/aegis (SCHED_FIFO prio 60, sandbox=%s)",
+               "AegisAI-QNX active at /dev/aegis (SCHED_FIFO prio 60, sandbox=%s, closed_loop=ENABLED)",
                priv_rc == EOK ? "HARDENED" : "DEFAULT");
     }
 
-    printf("[AegisAI-QNX] Resource Manager active at /dev/aegis (SCHED_FIFO prio 60, sandbox=%s)\n",
-           priv_rc == EOK ? "HARDENED" : "DEFAULT");
-    fflush(stdout);
+    std::printf("[AegisAI-QNX] Resource Manager active at /dev/aegis (SCHED_FIFO prio 60, sandbox=%s, closed_loop=ENABLED)\n",
+                priv_rc == EOK ? "HARDENED" : "DEFAULT");
+    std::fflush(stdout);
 
     dispatch_context_t *ctp = dispatch_context_alloc(dpp);
     while (g_running) {
         dispatch_context_t *new_ctp = dispatch_block(ctp);
         if (new_ctp == nullptr) {
             if (errno == EINTR && !g_running) break;
-            perror("dispatch_block");
+            std::perror("dispatch_block");
             break;
         }
         ctp = new_ctp;
