@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,6 +10,8 @@
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
+#include <sys/procmgr.h>
+#include <sys/slog2.h>
 #include "vector_engine.hpp"
 
 static resmgr_connect_funcs_t connect_funcs;
@@ -17,6 +20,13 @@ static iofunc_attr_t          attr;
 static EdgeVectorEngine       g_engine;
 static AegisVerdict           g_last_verdict{};
 static uint64_t               g_frames_processed = 0;
+static volatile sig_atomic_t  g_running = 1;
+static slog2_buffer_t         g_slog_buf = nullptr;
+static bool                   g_slog_ready = false;
+
+static void handle_signal(int) {
+    g_running = 0;
+}
 
 static uint64_t now_ns() {
     struct timespec ts;
@@ -41,6 +51,14 @@ int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb) {
     g_frames_processed++;
 
     if (g_last_verdict.threat_code != 0) {
+        if (g_slog_ready) {
+            slog2f(g_slog_buf, 0, SLOG2_WARNING,
+                   "[ALERT][frame=%llu] %s | score=%.3f | e2e_latency=%llu ns",
+                   (unsigned long long)g_frames_processed,
+                   g_last_verdict.label,
+                   g_last_verdict.anomaly_score,
+                   (unsigned long long)g_last_verdict.latency_ns);
+        }
         printf("[ALERT][frame=%llu] %s | score=%.3f | e2e_latency=%llu ns (%.2f us)\n",
                (unsigned long long)g_frames_processed,
                g_last_verdict.label,
@@ -81,6 +99,25 @@ int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb) {
 }
 
 int main() {
+    struct sigaction sa{};
+    sa.sa_handler = handle_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+
+    // Register QNX high-speed shared-memory slog2 kernel logger
+    slog2_buffer_set_config_t slog_cfg{};
+    slog2_buffer_t slog_handles[1]{};
+    slog_cfg.buffer_set_name = "aegis_resmgr";
+    slog_cfg.num_buffers = 1;
+    slog_cfg.verbosity_level = SLOG2_INFO;
+    slog_cfg.buffer_config[0].buffer_name = "security";
+    slog_cfg.buffer_config[0].num_pages = 8;
+    if (slog2_register(&slog_cfg, slog_handles, 0) == 0) {
+        g_slog_buf = slog_handles[0];
+        g_slog_ready = true;
+    }
+
     // Elevate thread to real-time SCHED_FIFO priority 60
     struct sched_param sp{};
     sp.sched_priority = 60;
@@ -111,16 +148,42 @@ int main() {
         return EXIT_FAILURE;
     }
 
-    printf("[AegisAI-QNX] Resource Manager active at /dev/aegis (SCHED_FIFO prio 60)\n");
+    // Drop unneeded root abilities (fork, spawn, pathspace) after /dev/aegis attaches
+    int priv_rc = procmgr_ability(
+        0,
+        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_FORK,
+        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_SPAWN,
+        PROCMGR_ADN_ROOT | PROCMGR_AOP_DENY | PROCMGR_AID_PATHSPACE,
+        PROCMGR_AID_EOL
+    );
+
+    if (g_slog_ready) {
+        slog2f(g_slog_buf, 0, SLOG2_INFO,
+               "AegisAI-QNX active at /dev/aegis (SCHED_FIFO prio 60, sandbox=%s)",
+               priv_rc == EOK ? "HARDENED" : "DEFAULT");
+    }
+
+    printf("[AegisAI-QNX] Resource Manager active at /dev/aegis (SCHED_FIFO prio 60, sandbox=%s)\n",
+           priv_rc == EOK ? "HARDENED" : "DEFAULT");
     fflush(stdout);
 
     dispatch_context_t *ctp = dispatch_context_alloc(dpp);
-    while (true) {
-        if ((ctp = dispatch_block(ctp)) == nullptr) {
+    while (g_running) {
+        dispatch_context_t *new_ctp = dispatch_block(ctp);
+        if (new_ctp == nullptr) {
+            if (errno == EINTR && !g_running) break;
             perror("dispatch_block");
             break;
         }
+        ctp = new_ctp;
         dispatch_handler(ctp);
     }
+
+    if (g_slog_ready) {
+        slog2f(g_slog_buf, 0, SLOG2_INFO, "AegisAI-QNX shutting down cleanly");
+    }
+    resmgr_detach(dpp, id, _RESMGR_DETACH_ALL);
+    dispatch_context_free(ctp);
+    dispatch_destroy(dpp);
     return EXIT_SUCCESS;
 }
