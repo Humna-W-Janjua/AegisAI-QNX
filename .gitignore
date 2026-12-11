@@ -1,5 +1,4 @@
-build/
+build/*
+!build/.gitkeep
 *.o
-*.vmdk
-*.bin
-.vscode/
+*.exe
