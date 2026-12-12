@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AegisAI-QNX 8.0 | Autonomous CAN IDS & ISO 26262 Digital Twin Cockpit</title>
+<style>
+  :root {
+    --bg: #080b11;
+    --panel: #0f1520;
+    --panel-border: #1e293b;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --green: #10b981;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --cyan: #38bdf8;
+    --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: radial-gradient(circle at top right, #111b2e, var(--bg) 55%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+    padding: 20px;
+  }
+  .topbar {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    background: var(--panel); border: 1px solid var(--panel-border); border-radius: 12px;
+    padding: 14px 20px; margin-bottom: 18px; gap: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .pulse {
+    width: 12px; height: 12px; border-radius: 50%; background: var(--green);
+    box-shadow: 0 0 12px var(--green); animation: blink 1.6s infinite;
+  }
+  @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .brand h1 { font-size: 1.15rem; letter-spacing: 0.5px; }
+  .brand span { font-family: var(--mono); font-size: 0.78rem; color: var(--cyan); }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; }
+  .badge {
+    font-family: var(--mono); font-size: 0.75rem; padding: 5px 10px;
+    border-radius: 6px; background: #162032; border: 1px solid #26354d; color: #cbd5e1;
+  }
+  .controls {
+    display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; align-items: center;
+  }
+  .controls button {
+    font-family: var(--mono); font-size: 0.8rem; padding: 9px 14px; border-radius: 8px;
+    border: 1px solid #2b3b55; background: #131c2b; color: var(--text); cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .controls button:hover { border-color: var(--cyan); background: #19263b; }
+  .controls button.active { background: #1d3557; border-color: var(--cyan); color: #fff; }
+  .controls button.danger:hover, .controls button.danger.active {
+    border-color: var(--red); background: #3b1219; color: #fecaca;
+  }
+  .grid {
+    display: grid; grid-template-columns: 1.15fr 1fr 1fr; gap: 16px;
+  }
+  @media (max-width: 1050px) { .grid { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel); border: 1px solid var(--panel-border);
+    border-radius: 12px; padding: 18px; display: flex; flex-direction: column; gap: 14px;
+  }
+  .card-title {
+    font-family: var(--mono); font-size: 0.78rem; text-transform: uppercase;
+    letter-spacing: 1px; color: var(--muted); display: flex; justify-content: space-between;
+  }
+  .status-banner {
+    padding: 14px; border-radius: 10px; border: 1px solid rgba(16,185,129,0.4);
+    background: rgba(16,185,129,0.08); display: flex; justify-content: space-between; align-items: center;
+  }
+  .status-banner.warn { border-color: rgba(245,158,11,0.5); background: rgba(245,158,11,0.1); }
+  .status-banner.crit { border-color: rgba(239,68,68,0.6); background: rgba(239,68,68,0.14); }
+  .status-main { font-family: var(--mono); font-size: 1.25rem; font-weight: 700; }
+  .score-box { text-align: right; font-family: var(--mono); }
+  .bar-bg { width: 100%; height: 10px; background: #1e293b; border-radius: 99px; overflow: hidden; }
+  .bar-fill { height: 100%; width: 0%; background: var(--green); transition: width 0.25s, background 0.25s; }
+  .ecu-bus { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .ecu-node {
+    background: #0b1019; border: 1px solid #1e293b; border-radius: 9px; padding: 12px;
+    font-family: var(--mono); transition: all 0.2s;
+  }
+  .ecu-node.quarantined {
+    border-color: var(--red); background: rgba(239,68,68,0.12); box-shadow: 0 0 14px rgba(239,68,68,0.2);
+  }
+  .ecu-node.limp { border-color: var(--amber); background: rgba(245,158,11,0.08); }
+  .ecu-head { display: flex; justify-content: space-between; font-size: 0.78rem; margin-bottom: 6px; }
+  .ecu-state { font-size: 0.85rem; font-weight: 700; }
+  .metrics-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .metric {
+    background: #0b1019; border: 1px solid #1e293b; border-radius: 8px; padding: 10px;
+    font-family: var(--mono);
+  }
+  .metric .lbl { font-size: 0.7rem; color: var(--muted); }
+  .metric .val { font-size: 1.05rem; font-weight: 700; margin-top: 4px; color: var(--cyan); }
+  canvas { width: 100%; height: 130px; background: #090d16; border-radius: 8px; border: 1px solid #1e293b; }
+  .counters { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-family: var(--mono); font-size: 0.8rem; }
+  .cnt {
+    display: flex; justify-content: space-between; padding: 8px 10px;
+    background: #0b1019; border: 1px solid #1e293b; border-radius: 7px;
+  }
+  .log-box {
+    background: #070a10; border: 1px solid #1e293b; border-radius: 8px; padding: 10px;
+    font-family: var(--mono); font-size: 0.74rem; height: 155px; overflow-y: auto; line-height: 1.5;
+  }
+  .log-info { color: #38bdf8; }
+  .log-warn { color: #fbbf24; }
+  .log-err  { color: #f87171; font-weight: 600; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="brand">
+    <div class="pulse" id="pulseDot"></div>
+    <div>
+      <h1>AEGIS-AI QNX 8.0 &mdash; Autonomous CAN IDS &amp; ISO 26262 Digital Twin</h1>
+      <span>Target: QNX Neutrino RTOS 8.0 (x86_64) &bull; Device: /dev/aegis &bull; 5D Edge Vector Engine</span>
+    </div>
+  </div>
+  <div class="badges">
+    <div class="badge">SCHED_FIFO (60f)</div>
+    <div class="badge">procmgr_ability: HARDENED</div>
+    <div class="badge">slog2: ACTIVE</div>
+    <div class="badge" id="modeTag">SIMULATION REPLAY</div>
+  </div>
+</div>
+
+<div class="controls">
+  <button class="active" onclick="setScenario(99, this)">mode=99: Online Calibration</button>
+  <button onclick="setScenario(0, this)">mode=0: Nominal Highway</button>
+  <button class="danger" onclick="setScenario(1, this)">mode=1: ECU Spoof (0x120)</button>
+  <button class="danger" onclick="setScenario(2, this)">mode=2: CAN Bus DoS Flood</button>
+  <button class="danger" onclick="setScenario(3, this)">mode=3: Replay Injection</button>
+  <button class="danger" onclick="setScenario(4, this)">mode=4: Multi-ECU Quarantine</button>
+  <button onclick="setScenario(88, this)">mode=88: Reset Interlock</button>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <div class="card-title">
+      <span>ISO 26262 Closed-Loop Fail-Safe Gateway</span>
+      <span id="frameCounter">Frames: 0</span>
+    </div>
+
+    <div class="status-banner" id="statusBanner">
+      <div>
+        <div style="font-size:0.72rem;color:var(--muted);font-family:var(--mono);">VECTOR CLASSIFICATION</div>
+        <div class="status-main" id="threatLabel" style="color:var(--green);">CALIBRATING</div>
+      </div>
+      <div class="score-box">
+        <div style="font-size:0.72rem;color:var(--muted);">ANOMALY SCORE</div>
+        <div class="status-main" id="scoreVal">0.000</div>
+      </div>
+    </div>
+
+    <div class="bar-bg"><div class="bar-fill" id="scoreBar"></div></div>
+
+    <div class="card-title" style="margin-top:4px;">
+      <span>CAN Bus ECU Topology &amp; Isolation Gate</span>
+      <span id="safetyBadge" style="color:var(--green);font-weight:700;">NORMAL</span>
+    </div>
+
+    <div class="ecu-bus">
+      <div class="ecu-node" id="ecu120">
+        <div class="ecu-head"><span>ECU 0x120 (Gateway/Aux)</span><span id="ecu120Tag" style="color:var(--green);">ONLINE</span></div>
+        <div class="ecu-state" id="ecu120State">AUTHORIZED</div>
+      </div>
+      <div class="ecu-node" id="ecu121">
+        <div class="ecu-head"><span>ECU 0x121 (Powertrain)</span><span id="ecu121Tag" style="color:var(--green);">ONLINE</span></div>
+        <div class="ecu-state" id="ecu121State">NOMINAL</div>
+      </div>
+      <div class="ecu-node" id="ecu122">
+        <div class="ecu-head"><span>ECU 0x122 (Steer-by-Wire)</span><span id="ecu122Tag" style="color:var(--green);">ONLINE</span></div>
+        <div class="ecu-state" id="ecu122State">NOMINAL</div>
+      </div>
+      <div class="ecu-node" id="ecu123">
+        <div class="ecu-head"><span>ECU 0x123 (Brake Actuator)</span><span id="ecu123Tag" style="color:var(--green);">ONLINE</span></div>
+        <div class="ecu-state" id="ecu123State">NOMINAL</div>
+      </div>
+    </div>
+
+    <div class="metrics-row">
+      <div class="metric">
+        <div class="lbl">ACTUATION TRIP</div>
+        <div class="val" id="actTrip" style="color:var(--green);">0.00 us</div>
+      </div>
+      <div class="metric">
+        <div class="lbl">ROGUE BLOCKED</div>
+        <div class="val" id="blockedCnt" style="color:var(--amber);">0</div>
+      </div>
+      <div class="metric">
+        <div class="lbl">KINEMATICS</div>
+        <div class="val" id="kinVal" style="font-size:0.88rem;">87 km/h</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>CLOCK_MONOTONIC Microkernel Latency</span>
+      <span>Target &lt; 500 us</span>
+    </div>
+
+    <div class="metrics-row">
+      <div class="metric">
+        <div class="lbl">MIN LATENCY</div>
+        <div class="val" id="minLat">77.02 us</div>
+      </div>
+      <div class="metric">
+        <div class="lbl">AVG LATENCY</div>
+        <div class="val" id="avgLat">151.82 us</div>
+      </div>
+      <div class="metric">
+        <div class="lbl">MAX LATENCY</div>
+        <div class="val" id="maxLat">458.10 us</div>
+      </div>
+    </div>
+
+    <canvas id="latChart" width="420" height="130"></canvas>
+
+    <div class="card-title"><span>4-Class Vector Telemetry Counters</span></div>
+    <div class="counters">
+      <div class="cnt"><span>[OK] NOMINAL</span><strong id="cNom" style="color:var(--green);">0</strong></div>
+      <div class="cnt"><span>[!!] ECU_SPOOF</span><strong id="cSpoof" style="color:var(--red);">0</strong></div>
+      <div class="cnt"><span>[!!] BUS_FLOOD</span><strong id="cFlood" style="color:var(--red);">0</strong></div>
+      <div class="cnt"><span>[!!] REPLAY_INJ</span><strong id="cRep" style="color:var(--red);">0</strong></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <span>QNX slog2 Kernel Audit Stream</span>
+      <span>slog2info -S -b aegis_resmgr</span>
+    </div>
+    <div class="log-box" id="slogBox"></div>
+
+    <div class="card-title"><span>5D Normalized Physical-AI Feature Vector</span></div>
+    <div class="counters" style="grid-template-columns:1fr;">
+      <div class="cnt"><span>v = [speed, rpm, steer, bus_hz, delta]</span><strong id="vecStr" style="color:var(--cyan);">[0.40, 0.39, 0.04, 0.24, 0.25]</strong></div>
+      <div class="cnt"><span>Quarantined Hardware ID</span><strong id="qIdStr" style="color:var(--muted);">NONE</strong></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const SCENARIOS = {
+  99: { label: "CALIBRATING", safety: "NORMAL", qid: 0, score: 0.000, act: 0.00, kin: "87 km/h | 3100 RPM", vec: "[0.40, 0.39, 0.04, 0.24, 0.25]", lat: [95.6, 132.4, 154.7, 118.2, 141.0], log: ["SLOG2_INFO", "Online EMA baseline centroid calibration locked (0 false alerts)"] },
+  0:  { label: "NOMINAL", safety: "NORMAL", qid: 0, score: 0.002, act: 0.00, kin: "88 km/h | 3105 RPM", vec: "[0.40, 0.39, 0.04, 0.24, 0.25]", lat: [112.4, 148.9, 135.6, 121.3, 144.2], log: ["SLOG2_INFO", "Nominal highway cruise verified across /dev/aegis (score=0.002)"] },
+  1:  { label: "ECU_SPOOF_ATTACK", safety: "QUARANTINE", qid: 0x120, score: 0.473, act: 87.97, kin: "195 km/h | 0 RPM (!)", vec: "[0.89, 0.00, 0.84, 0.25, 0.85]", lat: [87.97, 111.5, 133.0, 128.4, 108.1], log: ["SLOG2_ERROR", "[FAIL-SAFE] QUARANTINE engaged on CAN_ID=0x120 (ECU_SPOOF_ATTACK) | actuation=87.97 us"] },
+  2:  { label: "CAN_BUS_FLOOD", safety: "QUARANTINE", qid: 0x120, score: 0.308, act: 107.02, kin: "75 km/h | 960 Hz (!)", vec: "[0.34, 0.35, 0.04, 0.96, 0.50]", lat: [107.02, 121.2, 146.4, 112.1, 127.7], log: ["SLOG2_ERROR", "[FAIL-SAFE] QUARANTINE engaged on CAN_ID=0x120 (CAN_BUS_FLOOD) | 960 Hz DoS isolated"] },
+  3:  { label: "REPLAY_INJECTION", safety: "QUARANTINE", qid: 0x120, score: 0.450, act: 100.01, kin: "88 km/h | delta=0.000", vec: "[0.40, 0.39, 0.04, 0.24, 0.00]", lat: [100.01, 118.9, 136.4, 141.9, 128.9], log: ["SLOG2_ERROR", "[FAIL-SAFE] QUARANTINE engaged on CAN_ID=0x120 (REPLAY_INJECTION) | frozen state streak"] },
+  4:  { label: "NOMINAL (ISOLATED)", safety: "LIMP_HOME", qid: 0x120, score: 0.002, act: 77.02, kin: "87 km/h | LIMP_HOME", vec: "[0.40, 0.39, 0.04, 0.24, 0.25]", lat: [77.02, 144.7, 163.3, 129.8, 151.8], log: ["SLOG2_ERROR", "[FAIL-SAFE][frame=4] QUARANTINE on CAN_ID=0x120 | actuation=77023 ns (77.02 us) | 14 rogue blocked"] },
+  88: { label: "SAFETY_RESET", safety: "NORMAL", qid: 0, score: 0.000, act: 0.00, kin: "87 km/h | 3100 RPM", vec: "[0.40, 0.39, 0.04, 0.24, 0.25]", lat: [98.4, 115.2, 109.6, 122.0, 114.5], log: ["SLOG2_INFO", "Operator reset (mode=88): Safety quarantine interlock restored to NORMAL"] }
+};
+
+let currentMode = 99;
+let frames = 0, cNom = 0, cSpoof = 0, cFlood = 0, cRep = 0, blocked = 0;
+let latHistory = [95.6, 132.4, 154.7, 118.2, 141.0, 112.4, 148.9, 135.6, 121.3, 144.2, 77.02, 144.7, 163.3, 129.8, 151.8];
+
+function appendLog(level, msg) {
+  const box = document.getElementById("slogBox");
+  const ts = new Date().toTimeString().split(" ")[0];
+  const cls = level === "SLOG2_ERROR" ? "log-err" : (level === "SLOG2_WARNING" ? "log-warn" : "log-info");
+  box.innerHTML += `<div class="${cls}">Dec 12 ${ts} aegis_resmgr.593922 ${level} ${msg}</div>`;
+  box.scrollTop = box.scrollHeight;
+}
+
+function setScenario(mode, btn) {
+  currentMode = mode;
+  document.querySelectorAll(".controls button").forEach(b => b.classList.remove("active"));
+  if (btn) btn.classList.add("active");
+  if (mode === 88 || mode === 99) { blocked = 0; }
+  const sc = SCENARIOS[mode];
+  appendLog(sc.log[0], sc.log[1]);
+  renderTick();
+}
+
+function drawChart() {
+  const c = document.getElementById("latChart");
+  const ctx = c.getContext("2d");
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 1;
+  [32, 65, 98].forEach(y => { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(c.width, y); ctx.stroke(); });
+
+  ctx.strokeStyle = "#38bdf8";
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  latHistory.forEach((v, i) => {
+    const x = (i / (latHistory.length - 1)) * (c.width - 20) + 10;
+    const y = c.height - 15 - (Math.min(v, 300) / 300) * (c.height - 30);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+}
+
+function renderTick() {
+  const sc = SCENARIOS[currentMode];
+  frames += 5;
+  if (currentMode === 1) { cSpoof += 1; blocked += 4; }
+  else if (currentMode === 2) { cFlood += 1; blocked += 4; }
+  else if (currentMode === 3) { cRep += 1; blocked += 4; }
+  else if (currentMode === 4) { cNom += 3; blocked += 2; }
+  else { cNom += 5; }
+
+  const jitter = sc.lat[frames % sc.lat.length] + (Math.random() * 6 - 3);
+  latHistory.push(Math.max(77.02, jitter));
+  if (latHistory.length > 24) latHistory.shift();
+
+  document.getElementById("frameCounter").textContent = `Frames: ${frames}`;
+  document.getElementById("threatLabel").textContent = sc.label;
+  document.getElementById("scoreVal").textContent = sc.score.toFixed(3);
+  document.getElementById("kinVal").textContent = sc.kin;
+  document.getElementById("vecStr").textContent = sc.vec;
+  document.getElementById("blockedCnt").textContent = blocked;
+  document.getElementById("actTrip").textContent = `${sc.act.toFixed(2)} us`;
+  document.getElementById("cNom").textContent = cNom;
+  document.getElementById("cSpoof").textContent = cSpoof;
+  document.getElementById("cFlood").textContent = cFlood;
+  document.getElementById("cRep").textContent = cRep;
+
+  const banner = document.getElementById("statusBanner");
+  const bar = document.getElementById("scoreBar");
+  const threatEl = document.getElementById("threatLabel");
+  const safetyEl = document.getElementById("safetyBadge");
+  const ecu120 = document.getElementById("ecu120");
+
+  banner.className = "status-banner";
+  ecu120.className = "ecu-node";
+  ["ecu121", "ecu122", "ecu123"].forEach(id => document.getElementById(id).className = "ecu-node");
+
+  if (sc.safety === "QUARANTINE") {
+    banner.classList.add("crit");
+    threatEl.style.color = "var(--red)";
+    bar.style.background = "var(--red)";
+    safetyEl.style.color = "var(--red)";
+    ecu120.classList.add("quarantined");
+    document.getElementById("ecu120Tag").textContent = "ISOLATED";
+    document.getElementById("ecu120Tag").style.color = "var(--red)";
+    document.getElementById("ecu120State").textContent = "QUARANTINED";
+    document.getElementById("qIdStr").textContent = "0x120 (BLOCKED)";
+    document.getElementById("qIdStr").style.color = "var(--red)";
+  } else if (sc.safety === "LIMP_HOME") {
+    banner.classList.add("warn");
+    threatEl.style.color = "var(--green)";
+    bar.style.background = "var(--amber)";
+    safetyEl.style.color = "var(--amber)";
+    ecu120.classList.add("quarantined");
+    document.getElementById("ecu120Tag").textContent = "ISOLATED";
+    document.getElementById("ecu120Tag").style.color = "var(--red)";
+    document.getElementById("ecu120State").textContent = "QUARANTINED";
+    ["ecu121", "ecu122", "ecu123"].forEach(id => {
+      document.getElementById(id).classList.add("limp");
+      document.getElementById(id + "State").textContent = "LIMP_HOME";
+    });
+    document.getElementById("qIdStr").textContent = "0x120 (ISOLATED)";
+    document.getElementById("qIdStr").style.color = "var(--amber)";
+  } else {
+    threatEl.style.color = "var(--green)";
+    bar.style.background = "var(--green)";
+    safetyEl.style.color = "var(--green)";
+    document.getElementById("ecu120Tag").textContent = "ONLINE";
+    document.getElementById("ecu120Tag").style.color = "var(--green)";
+    document.getElementById("ecu120State").textContent = "AUTHORIZED";
+    ["ecu121", "ecu122", "ecu123"].forEach(id => document.getElementById(id + "State").textContent = "NOMINAL");
+    document.getElementById("qIdStr").textContent = "NONE";
+    document.getElementById("qIdStr").style.color = "var(--muted)";
+  }
+
+  safetyEl.textContent = sc.safety;
+  bar.style.width = `${Math.max(4, sc.score * 100)}%`;
+  drawChart();
+}
+
+appendLog("SLOG2_INFO", "AegisAI-QNX active at /dev/aegis (SCHED_FIFO prio 60, sandbox=HARDENED, closed_loop=ENABLED)");
+renderTick();
+setInterval(renderTick, 700);
+</script>
+</body>
+</html>
